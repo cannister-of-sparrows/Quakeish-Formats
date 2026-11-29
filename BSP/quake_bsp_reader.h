@@ -29,50 +29,51 @@
 
    For more information, please refer to <https://unlicense.org/> */
 
-/* bsp_reader.h: a reference reader for Half-Life `.bsp` maps, version
-   30.
+/* quake_bsp_reader.h: a reference reader for Quake `.bsp` maps, version
+   29.
 
    This header reads a whole compiled map, already in memory, into plain
    structs: the header and all 15 lumps. Records become arrays of
    structs; the entities stay as their text, and the visibility and
-   lighting lumps stay as their bytes. Stored textures are read with
-   their four pictures and their colours. It reads only; it has no
-   writer. Every number in the file is little-endian, with no padding
-   between fields.
+   lighting lumps stay as their bytes. Textures are read with their four
+   pictures, whose pixels are positions in the game's palette, which
+   the map does not hold. A light-map sample is one byte, its
+   brightness. It reads only; it has no writer. Every number in the
+   file is little-endian, with no padding between fields.
 
    To use it, write
 
-       #define BSP_READER_IMPLEMENTATION
-       #include "bsp_reader.h"
+       #define QUAKE_BSP_READER_IMPLEMENTATION
+       #include "quake_bsp_reader.h"
 
    in exactly one C file. Every other file includes the header without
-   the define, and gets only the declarations. Then call `bsp_read` with
-   the file's bytes, look at the `BspFile` it returns, and give it to
-   `bsp_free` when done. `bsp_light_map_size` gives the size of a
-   face's light-maps, and `bsp_visibility_row` decompresses a leaf's
+   the define, and gets only the declarations. Then call
+   `quake_bsp_read` with the file's bytes, look at the
+   `QuakeBspFile` it returns, and give it to `quake_bsp_free` when
+   done. `quake_bsp_light_map_size` gives the size of a face's
+   light-maps, and `quake_bsp_visibility_row` decompresses a leaf's
    visibility row.
 
-   Blue Shift's maps swap the first two lump entries of the header, so
-   that entry 0 gives the planes and entry 1 the entities. The reader
-   tells the two orders apart by the data: the entities' text starts
-   with `{`, and the planes' length is a whole number of planes. It
-   keeps the header as the file holds it, and says which order it found
-   in `lumps_swapped`.
+   Hexen II's maps are version 29 too, but its models are 80 bytes, not
+   64. The reader refuses one whose models lump is not a whole number of
+   64-byte models; one whose lump happens to be both is read as Quake's,
+   and refused when its models then point past the ends of lumps, as
+   they usually do.
 
    The reader checks every place, length and count against the bytes
    there before it reads or allocates anything, and never reads past
    the end of the buffer. It refuses a file whose structure is damaged:
-   a version other than 30, a lump that runs past the end of the file
-   or that is not a whole number of records, entities whose last byte is
-   not a zero, a texture place or picture past the end of
-   the textures lump, and any index or run of records that points past
-   the end of the lump it points into. It refuses a face whose
-   light-maps, at the size the texture coordinates give, run past the
-   end of the lighting lump, and a leaf whose visibility row runs past
-   the end of the visibility lump. It keeps the values of fields as
-   they are, and does not refuse a value outside its usual range, such
-   as a contents value it does not know. It does not keep the padding
-   bytes between lumps.
+   a version other than 29, a lump that runs past the end of the file
+   or that is not a whole number of records, a texture place or picture
+   past the end of the textures lump, and any index or run of records
+   that points past the end of the lump it points into. It refuses a
+   face whose light-maps, at the size the texture coordinates give, run
+   past the end of a lighting lump that is not empty, and a leaf whose
+   visibility row runs past the end of the visibility lump. In a map
+   with an empty lighting lump, no face has light-maps, whatever its
+   place says. It keeps the values of fields as they are, and does not
+   refuse a value outside its usual range, such as a contents value it
+   does not know. It does not keep the padding bytes between lumps.
 
    It assumes 8-bit bytes, a 32-bit `unsigned int`, and floats in IEEE
    754 form, kept in the same byte order as integers. Numbers are
@@ -81,108 +82,101 @@
    `free`. The reader holds no state between calls, so separate calls
    may run on separate threads. */
 
-#ifndef BSP_READER_H
-#define BSP_READER_H
+#ifndef QUAKE_BSP_READER_H
+#define QUAKE_BSP_READER_H
 
 /* The lumps, by their numbers in the standard order of the header. */
 enum {
-    BSP_LUMP_ENTITIES = 0,
-    BSP_LUMP_PLANES = 1,
-    BSP_LUMP_TEXTURES = 2,
-    BSP_LUMP_VERTICES = 3,
-    BSP_LUMP_VISIBILITY = 4,
-    BSP_LUMP_NODES = 5,
-    BSP_LUMP_TEXINFO = 6,
-    BSP_LUMP_FACES = 7,
-    BSP_LUMP_LIGHTING = 8,
-    BSP_LUMP_CLIPNODES = 9,
-    BSP_LUMP_LEAVES = 10,
-    BSP_LUMP_MARKSURFACES = 11,
-    BSP_LUMP_EDGES = 12,
-    BSP_LUMP_SURFEDGES = 13,
-    BSP_LUMP_MODELS = 14,
-    BSP_LUMP_COUNT = 15
+    QUAKE_BSP_LUMP_ENTITIES = 0,
+    QUAKE_BSP_LUMP_PLANES = 1,
+    QUAKE_BSP_LUMP_TEXTURES = 2,
+    QUAKE_BSP_LUMP_VERTICES = 3,
+    QUAKE_BSP_LUMP_VISIBILITY = 4,
+    QUAKE_BSP_LUMP_NODES = 5,
+    QUAKE_BSP_LUMP_TEXINFO = 6,
+    QUAKE_BSP_LUMP_FACES = 7,
+    QUAKE_BSP_LUMP_LIGHTING = 8,
+    QUAKE_BSP_LUMP_CLIPNODES = 9,
+    QUAKE_BSP_LUMP_LEAVES = 10,
+    QUAKE_BSP_LUMP_MARKSURFACES = 11,
+    QUAKE_BSP_LUMP_EDGES = 12,
+    QUAKE_BSP_LUMP_SURFEDGES = 13,
+    QUAKE_BSP_LUMP_MODELS = 14,
+    QUAKE_BSP_LUMP_COUNT = 15
 };
 
 /* Three floats: a point or a direction. */
-typedef struct BspVector {
+typedef struct QuakeBspVector {
     float x;
     float y;
     float z;
-} BspVector;
+} QuakeBspVector;
 
 /* Where a lump starts in the file, and its length in bytes. */
-typedef struct BspLump {
+typedef struct QuakeBspLump {
     long place;
     long length;
-} BspLump;
+} QuakeBspLump;
 
 /* The first 124 bytes of the file, as the file holds them. In a Blue
    Shift map, `lumps[0]` is the planes and `lumps[1]` the entities. */
-typedef struct BspHeader {
+typedef struct QuakeBspHeader {
     long version;
-    BspLump lumps[BSP_LUMP_COUNT];
-} BspHeader;
+    QuakeBspLump lumps[QUAKE_BSP_LUMP_COUNT];
+} QuakeBspHeader;
 
 /* A plane: the points p where the dot product of `normal` and p is
    `distance`. `type` says which axis the normal lies along or
    nearest. */
-typedef struct BspPlane {
-    BspVector normal;
+typedef struct QuakeBspPlane {
+    QuakeBspVector normal;
     float distance;
     long type;
-} BspPlane;
+} QuakeBspPlane;
 
 /* A texture. `has_record` is 0 for a texture whose place is -1, which
    has no record; every other field is then 0. `name` is 16 bytes, kept
    as the file holds them, bytes after its zero included. `offsets` count
-   from the start of the record; all four are 0 when the pictures are
-   in a WAD file, and then `stored` is 0 and there are no pictures.
-   Otherwise `pictures` are the full, half, quarter and eighth sizes,
-   each a width and height divided by 1, 2, 4 and 8, rounded down, one
-   byte a pixel in rows from the top; a picture with no pixels is NULL.
-   The colours follow: `colour_count`, 256 colours of three bytes, red,
-   green and blue, and `padding`, as the file holds them. */
-typedef struct BspTexture {
+   from the start of the record. `pictures` are the full, half, quarter
+   and eighth sizes, each a width and height divided by 1, 2, 4 and 8,
+   rounded down, one byte a pixel in rows from the top; a picture with
+   no pixels is NULL. A pixel is a position in the game's palette. */
+typedef struct QuakeBspTexture {
     int has_record;
     char name[16];
     unsigned long width;
     unsigned long height;
     unsigned long offsets[4];
-    int stored;
     unsigned char *pictures[4];
-    unsigned int colour_count;
-    unsigned char colours[256 * 3];
-    unsigned char padding[2];
-} BspTexture;
+} QuakeBspTexture;
 
 /* A node of the drawing tree. A child of 0 or more is a node; a child
    c below 0 is leaf -(c + 1). The faces on the node's plane are
    `face_count` faces from `first_face`. */
-typedef struct BspNode {
+typedef struct QuakeBspNode {
     long plane;
     int children[2];
     int mins[3];
     int maxs[3];
     unsigned int first_face;
     unsigned int face_count;
-} BspNode;
+} QuakeBspNode;
 
 /* How a texture lies on faces: `s` and `t` are each an axis x, y, z
    and an offset. `flags` is 1 for a texture drawn without a
    light-map. */
-typedef struct BspTexinfo {
+typedef struct QuakeBspTexinfo {
     float s[4];
     float t[4];
     long texture;
     long flags;
-} BspTexinfo;
+} QuakeBspTexinfo;
 
 /* A face. Its edges are `edge_count` surfedges from `first_edge`. Its
    light-maps start at `light_place` in the lighting lump, or it has
    none when that is -1; there is one for each of `styles` before the
    first 255. */
-typedef struct BspFace {
+typedef struct QuakeBspFace {
     unsigned int plane;
     int side;
     long first_edge;
@@ -190,19 +184,19 @@ typedef struct BspFace {
     int texinfo;
     unsigned char styles[4];
     long light_place;
-} BspFace;
+} QuakeBspFace;
 
 /* A node of a collision tree. A child of 0 or more is a clipnode; a
    child below 0 is the contents there. */
-typedef struct BspClipnode {
+typedef struct QuakeBspClipnode {
     long plane;
     int children[2];
-} BspClipnode;
+} QuakeBspClipnode;
 
 /* A leaf. Its visibility row starts at `visibility_place` in the
    visibility lump, or it has none when that is -1. The faces seen in
    it are `marksurface_count` marksurfaces from `first_marksurface`. */
-typedef struct BspLeaf {
+typedef struct QuakeBspLeaf {
     long contents;
     long visibility_place;
     int mins[3];
@@ -210,12 +204,12 @@ typedef struct BspLeaf {
     unsigned int first_marksurface;
     unsigned int marksurface_count;
     unsigned char ambient[4];
-} BspLeaf;
+} QuakeBspLeaf;
 
 /* An edge: the vertices it runs from and to. */
-typedef struct BspEdge {
+typedef struct QuakeBspEdge {
     unsigned int vertices[2];
-} BspEdge;
+} QuakeBspEdge;
 
 /* A model: the world, for model 0, or a brush entity. `headnodes` are
    the roots of its four hulls' trees: for hull 0 a node, or below 0 a
@@ -224,102 +218,102 @@ typedef struct BspEdge {
    number of clipnodes; it names no clipnode, and that hull has no
    collision tree. Its faces are
    `face_count` faces from `first_face`. */
-typedef struct BspModel {
-    BspVector mins;
-    BspVector maxs;
-    BspVector origin;
+typedef struct QuakeBspModel {
+    QuakeBspVector mins;
+    QuakeBspVector maxs;
+    QuakeBspVector origin;
     long headnodes[4];
     long visible_leaves;
     long first_face;
     long face_count;
-} BspModel;
+} QuakeBspModel;
 
 /* A whole map. Each array holds as many records as its count says, and
    is NULL when there are none. `entities` is the entities' text,
-   `entity_length` bytes, the last of which is a zero byte, so it is a
-   C string. The game reads the text up to its first zero byte; any
-   bytes after it are kept. `texture_places` are
+   the lump's `entity_length` bytes as the file holds them, followed by
+   a zero byte the reader adds, so it is always a C string. The game
+   reads the text up to its first zero byte, which is usually the
+   lump's last byte; any bytes after it are kept. `texture_places` are
    the places of the textures lump, -1 for a texture with no record,
    and `textures` the textures, in the same order. `visibility` and
-   `lighting` are the lumps' bytes. `lumps_swapped` is 1 for a map with
-   Blue Shift's header order. */
-typedef struct BspFile {
-    BspHeader header;
-    int lumps_swapped;
+   `lighting` are the lumps' bytes. */
+typedef struct QuakeBspFile {
+    QuakeBspHeader header;
     char *entities;
     long entity_length;
-    BspPlane *planes;
+    QuakeBspPlane *planes;
     long plane_count;
     long *texture_places;
-    BspTexture *textures;
+    QuakeBspTexture *textures;
     long texture_count;
-    BspVector *vertices;
+    QuakeBspVector *vertices;
     long vertex_count;
     unsigned char *visibility;
     long visibility_length;
-    BspNode *nodes;
+    QuakeBspNode *nodes;
     long node_count;
-    BspTexinfo *texinfos;
+    QuakeBspTexinfo *texinfos;
     long texinfo_count;
-    BspFace *faces;
+    QuakeBspFace *faces;
     long face_count;
     unsigned char *lighting;
     long lighting_length;
-    BspClipnode *clipnodes;
+    QuakeBspClipnode *clipnodes;
     long clipnode_count;
-    BspLeaf *leaves;
+    QuakeBspLeaf *leaves;
     long leaf_count;
     unsigned int *marksurfaces;
     long marksurface_count;
-    BspEdge *edges;
+    QuakeBspEdge *edges;
     long edge_count;
     long *surfedges;
     long surfedge_count;
-    BspModel *models;
+    QuakeBspModel *models;
     long model_count;
-} BspFile;
+} QuakeBspFile;
 
 /* Why a file was refused: a sentence, and the offset from the start of
    the file where the reader found the fault. */
-typedef struct BspProblem {
+typedef struct QuakeBspProblem {
     const char *fault;
     unsigned long offset;
-} BspProblem;
+} QuakeBspProblem;
 
-/* Reads the `length` bytes at `bytes` as a version 30 map. Returns the
+/* Reads the `length` bytes at `bytes` as a version 29 map. Returns the
    map, or NULL when the file is refused or memory runs out; then, when
    `problem` is not NULL, fills it in, and "out of memory" is the fault
    when memory ran out. The result keeps no pointer to `bytes`. */
-BspFile *bsp_read(
-    const unsigned char *bytes, unsigned long length, BspProblem *problem);
+QuakeBspFile *quake_bsp_read(
+    const unsigned char *bytes, unsigned long length, QuakeBspProblem *problem);
 
-/* Frees a map that `bsp_read` returned, and everything in it. Does
+/* Frees a map that `quake_bsp_read` returned, and everything in it. Does
    nothing when `file` is NULL. */
-void bsp_free(BspFile *file);
+void quake_bsp_free(QuakeBspFile *file);
 
 /* Gives the size of the light-maps of face number `face`, in samples
    along s and along t, from its corners' texture coordinates. Returns 1
    and fills in `width` and `height`; returns 0 when `face` is not a
    face of `file`, or when its texture coordinates give no size of at
    most 65,536 samples each way, as for some faces with no light-map. */
-int bsp_light_map_size(
-    const BspFile *file, long face, long *width, long *height);
+int quake_bsp_light_map_size(
+    const QuakeBspFile *file, long face, long *width, long *height);
 
 /* How many bytes a decompressed visibility row has: model 0's
    `visible_leaves`, plus 7, divided by 8. 0 for a map with no models. */
-long bsp_visibility_row_length(const BspFile *file);
+long quake_bsp_visibility_row_length(const QuakeBspFile *file);
 
 /* Decompresses the visibility row of leaf number `leaf` into `row`,
-   which must hold `bsp_visibility_row_length` bytes. Bit i of the row
+   which must hold `quake_bsp_visibility_row_length` bytes. Bit i of the row
    is 1 when leaf i + 1 may be seen from this leaf. Returns 1, or 0
    when the leaf has no row: leaf 0, a leaf past model 0's
    `visible_leaves`, a leaf whose place is -1, and a leaf of a map with
    an empty visibility lump. */
-int bsp_visibility_row(const BspFile *file, long leaf, unsigned char *row);
+int quake_bsp_visibility_row(
+    const QuakeBspFile *file, long leaf, unsigned char *row);
 
-#endif /* BSP_READER_H */
+#endif /* QUAKE_BSP_READER_H */
 
-#ifdef BSP_READER_IMPLEMENTATION
+#ifdef QUAKE_BSP_READER_IMPLEMENTATION
 
 #include <float.h>
 #include <math.h>
@@ -328,24 +322,25 @@ int bsp_visibility_row(const BspFile *file, long leaf, unsigned char *row);
 
 /* These fail to compile when a type has another size than the reader
    assumes (see the head comment). */
-typedef char bsp_reader_unsigned_int_has_4_bytes[
+typedef char quake_bsp_reader_unsigned_int_has_4_bytes[
     sizeof(unsigned int) == 4 ? 1 : -1];
-typedef char bsp_reader_float_has_4_bytes[sizeof(float) == 4 ? 1 : -1];
+typedef char quake_bsp_reader_float_has_4_bytes[
+    sizeof(float) == 4 ? 1 : -1];
 
 /* Where the reader is in the file, and the first fault it found. */
-typedef struct BspReader {
+typedef struct QuakeBspReader {
     const unsigned char *bytes;
     unsigned long length;
     unsigned long offset;
     const char *fault;
     unsigned long fault_offset;
-} BspReader;
+} QuakeBspReader;
 
 /* Records why the file is refused, at `offset`, keeping the first
    fault only. Always returns 0, so that a caller can write `return
-   bsp_reader_fail_at(...)`. */
-static int bsp_reader_fail_at(
-    BspReader *reader, unsigned long offset, const char *fault)
+   quake_bsp_reader_fail_at(...)`. */
+static int quake_bsp_reader_fail_at(
+    QuakeBspReader *reader, unsigned long offset, const char *fault)
 {
     if (reader->fault == NULL) {
         reader->fault = fault;
@@ -355,13 +350,13 @@ static int bsp_reader_fail_at(
 }
 
 /* Records a fault at the reader's offset. */
-static int bsp_reader_fail(BspReader *reader, const char *fault)
+static int quake_bsp_reader_fail(QuakeBspReader *reader, const char *fault)
 {
-    return bsp_reader_fail_at(reader, reader->offset, fault);
+    return quake_bsp_reader_fail_at(reader, reader->offset, fault);
 }
 
 /* Decodes a little-endian uint32. */
-static unsigned long bsp_reader_uint32_at(const unsigned char *at)
+static unsigned long quake_bsp_reader_uint32_at(const unsigned char *at)
 {
     return (unsigned long)at[0] | (unsigned long)at[1] << 8
         | (unsigned long)at[2] << 16 | (unsigned long)at[3] << 24;
@@ -369,10 +364,10 @@ static unsigned long bsp_reader_uint32_at(const unsigned char *at)
 
 /* Decodes a little-endian int32 without relying on the host's
    conversion of large unsigned values to signed ones. */
-static long bsp_reader_int32_at(const unsigned char *at)
+static long quake_bsp_reader_int32_at(const unsigned char *at)
 {
 
-    unsigned long bits = bsp_reader_uint32_at(at);
+    unsigned long bits = quake_bsp_reader_uint32_at(at);
 
     if (bits < 0x80000000UL) {
         return (long)bits;
@@ -381,16 +376,16 @@ static long bsp_reader_int32_at(const unsigned char *at)
 }
 
 /* Decodes a little-endian uint16. */
-static unsigned int bsp_reader_uint16_at(const unsigned char *at)
+static unsigned int quake_bsp_reader_uint16_at(const unsigned char *at)
 {
     return (unsigned int)at[0] | (unsigned int)at[1] << 8;
 }
 
 /* Decodes a little-endian int16. */
-static int bsp_reader_int16_at(const unsigned char *at)
+static int quake_bsp_reader_int16_at(const unsigned char *at)
 {
 
-    unsigned int bits = bsp_reader_uint16_at(at);
+    unsigned int bits = quake_bsp_reader_uint16_at(at);
 
     if (bits < 0x8000U) {
         return (int)bits;
@@ -399,31 +394,32 @@ static int bsp_reader_int16_at(const unsigned char *at)
 }
 
 /* Decodes a float through its bits; IEEE 754 is assumed. */
-static float bsp_reader_float_at(const unsigned char *at)
+static float quake_bsp_reader_float_at(const unsigned char *at)
 {
 
-    unsigned int bits = (unsigned int)bsp_reader_uint32_at(at);
+    unsigned int bits = (unsigned int)quake_bsp_reader_uint32_at(at);
     float value;
 
     memcpy(&value, &bits, sizeof value);
     return value;
 }
 
-static BspVector bsp_reader_vector_at(const unsigned char *at)
+static QuakeBspVector quake_bsp_reader_vector_at(const unsigned char *at)
 {
 
-    BspVector vector;
+    QuakeBspVector vector;
 
-    vector.x = bsp_reader_float_at(at);
-    vector.y = bsp_reader_float_at(at + 4);
-    vector.z = bsp_reader_float_at(at + 8);
+    vector.x = quake_bsp_reader_float_at(at);
+    vector.y = quake_bsp_reader_float_at(at + 4);
+    vector.z = quake_bsp_reader_float_at(at + 8);
     return vector;
 }
 
 /* Allocates `count` items of `size` bytes each, set to zero. Returns
    NULL for a count of 0, and NULL after recording the fault when memory
    runs out; the caller tells the two apart by `reader->fault`. */
-static void *bsp_reader_allocate(BspReader *reader, long count, size_t size)
+static void *quake_bsp_reader_allocate(
+    QuakeBspReader *reader, long count, size_t size)
 {
 
     void *items;
@@ -433,15 +429,15 @@ static void *bsp_reader_allocate(BspReader *reader, long count, size_t size)
     }
     items = calloc((size_t)count, size);
     if (items == NULL) {
-        bsp_reader_fail(reader, "out of memory");
+        quake_bsp_reader_fail(reader, "out of memory");
     }
     return items;
 }
 
 /* Copies `count` bytes from `at` into `*copy`, newly allocated, or NULL
    when `count` is 0. */
-static int bsp_reader_copy(
-    BspReader *reader,
+static int quake_bsp_reader_copy(
+    QuakeBspReader *reader,
     const unsigned char *at,
     unsigned long count,
     unsigned char **copy)
@@ -451,14 +447,15 @@ static int bsp_reader_copy(
     }
     *copy = (unsigned char *)malloc(count);
     if (*copy == NULL) {
-        return bsp_reader_fail(reader, "out of memory");
+        return quake_bsp_reader_fail(reader, "out of memory");
     }
     memcpy(*copy, at, count);
     return 1;
 }
 
 /* Reads the header, and checks that every lump lies inside the file. */
-static int bsp_reader_header(BspReader *reader, BspHeader *header)
+static int quake_bsp_reader_header(
+    QuakeBspReader *reader, QuakeBspHeader *header)
 {
 
     int i;
@@ -466,66 +463,56 @@ static int bsp_reader_header(BspReader *reader, BspHeader *header)
     unsigned long length;
 
     if (reader->length < 124) {
-        return bsp_reader_fail(reader, "the file is shorter than its header");
+        return quake_bsp_reader_fail(
+            reader, "the file is shorter than its header");
     }
-    header->version = bsp_reader_int32_at(reader->bytes);
-    if (header->version != 30) {
-        return bsp_reader_fail(reader, "the version is not 30");
+    header->version = quake_bsp_reader_int32_at(reader->bytes);
+    if (header->version != 29) {
+        return quake_bsp_reader_fail(reader, "the version is not 29");
     }
-    for (i = 0; i < BSP_LUMP_COUNT; i++) {
+    for (i = 0; i < QUAKE_BSP_LUMP_COUNT; i++) {
         reader->offset = 4 + 8 * (unsigned long)i;
         header->lumps[i].place =
-            bsp_reader_int32_at(reader->bytes + reader->offset);
+            quake_bsp_reader_int32_at(reader->bytes + reader->offset);
         header->lumps[i].length =
-            bsp_reader_int32_at(reader->bytes + reader->offset + 4);
+            quake_bsp_reader_int32_at(reader->bytes + reader->offset + 4);
         if (header->lumps[i].place < 0 || header->lumps[i].length < 0) {
-            return bsp_reader_fail(
+            return quake_bsp_reader_fail(
                 reader, "a lump's place or length is negative");
         }
         place = (unsigned long)header->lumps[i].place;
         length = (unsigned long)header->lumps[i].length;
         if (place > reader->length || length > reader->length - place) {
-            return bsp_reader_fail(
+            return quake_bsp_reader_fail(
                 reader, "a lump runs past the end of the file");
         }
     }
     return 1;
 }
 
-/* Returns 1 when `lump` holds text that could be entities: it starts
-   with `{`. */
-static int bsp_reader_looks_like_entities(
-    const BspReader *reader, const BspLump *lump)
+/* Gives the header's entry for lump `number`. */
+static const QuakeBspLump *quake_bsp_reader_lump(
+    const QuakeBspFile *file, int number)
 {
-    return lump->length > 0 && reader->bytes[lump->place] == '{';
-}
-
-/* Works out which header order the file uses, and gives the entry for
-   lump `number` in the standard order. */
-static const BspLump *bsp_reader_lump(const BspFile *file, int number)
-{
-    if (file->lumps_swapped && number < 2) {
-        return &file->header.lumps[1 - number];
-    }
     return &file->header.lumps[number];
 }
 
 /* Checks that lump `number` is a whole number of records of `size`
    bytes, gives their count, and points `*at` at the first. */
-static int bsp_reader_records(
-    BspReader *reader,
-    const BspFile *file,
+static int quake_bsp_reader_records(
+    QuakeBspReader *reader,
+    const QuakeBspFile *file,
     int number,
     unsigned long size,
     long *count,
     const unsigned char **at)
 {
 
-    const BspLump *lump = bsp_reader_lump(file, number);
+    const QuakeBspLump *lump = quake_bsp_reader_lump(file, number);
 
     reader->offset = (unsigned long)lump->place;
     if ((unsigned long)lump->length % size != 0) {
-        return bsp_reader_fail(
+        return quake_bsp_reader_fail(
             reader, "a lump is not a whole number of records");
     }
     *count = (long)((unsigned long)lump->length / size);
@@ -533,37 +520,36 @@ static int bsp_reader_records(
     return 1;
 }
 
-/* Reads the entities: text ended by a zero byte, which is the last
-   byte of the lump. */
-static int bsp_reader_entities(BspReader *reader, BspFile *file)
+/* Reads the entities: the lump's bytes as they are, which usually end
+   with a zero byte and in a few maps do not, then a zero of the
+   reader's own. */
+static int quake_bsp_reader_entities(QuakeBspReader *reader, QuakeBspFile *file)
 {
 
-    const BspLump *lump = bsp_reader_lump(file, BSP_LUMP_ENTITIES);
+    const QuakeBspLump *lump = quake_bsp_reader_lump(
+        file, QUAKE_BSP_LUMP_ENTITIES);
     const unsigned char *at = reader->bytes + lump->place;
 
     reader->offset = (unsigned long)lump->place;
-    if (lump->length == 0 || at[lump->length - 1] != 0) {
-        return bsp_reader_fail(
-            reader, "the entities do not end with a zero byte");
-    }
     file->entity_length = lump->length;
-    file->entities = (char *)malloc((size_t)lump->length);
+    file->entities = (char *)malloc((size_t)lump->length + 1);
     if (file->entities == NULL) {
-        return bsp_reader_fail(reader, "out of memory");
+        return quake_bsp_reader_fail(reader, "out of memory");
     }
     memcpy(file->entities, at, (size_t)lump->length);
+    file->entities[lump->length] = '\0';
     return 1;
 }
 
 /* Reads one texture record at `place` in the textures lump, of
    `length` bytes. */
-static int bsp_reader_texture(
-    BspReader *reader,
+static int quake_bsp_reader_texture(
+    QuakeBspReader *reader,
     const unsigned char *lump,
     unsigned long length,
     unsigned long lump_place,
     unsigned long place,
-    BspTexture *texture)
+    QuakeBspTexture *texture)
 {
 
     const unsigned char *at = lump + place;
@@ -571,56 +557,43 @@ static int bsp_reader_texture(
     unsigned long width;
     unsigned long height;
     unsigned long size;
-    unsigned long end = 0;
     int i;
 
     reader->offset = lump_place + place;
     if (left < 40) {
-        return bsp_reader_fail(
+        return quake_bsp_reader_fail(
             reader, "a texture runs past the end of its lump");
     }
     texture->has_record = 1;
     memcpy(texture->name, at, 16);
-    texture->width = bsp_reader_uint32_at(at + 16);
-    texture->height = bsp_reader_uint32_at(at + 20);
+    texture->width = quake_bsp_reader_uint32_at(at + 16);
+    texture->height = quake_bsp_reader_uint32_at(at + 20);
     for (i = 0; i < 4; i++) {
-        texture->offsets[i] = bsp_reader_uint32_at(at + 24 + 4 * i);
+        texture->offsets[i] = quake_bsp_reader_uint32_at(at + 24 + 4 * i);
     }
-    if (texture->offsets[0] == 0 && texture->offsets[1] == 0
-        && texture->offsets[2] == 0 && texture->offsets[3] == 0) {
-        return 1;
-    }
-    texture->stored = 1;
     for (i = 0; i < 4; i++) {
         width = texture->width >> i;
         height = texture->height >> i;
         if (texture->offsets[i] > left
             || (width != 0 && height > (left - texture->offsets[i]) / width)) {
-            return bsp_reader_fail(
+            return quake_bsp_reader_fail(
                 reader, "a texture's picture runs past the end of its lump");
         }
         size = width * height;
-        if (!bsp_reader_copy(
+        if (!quake_bsp_reader_copy(
             reader, at + texture->offsets[i], size, &texture->pictures[i])) {
             return 0;
         }
-        end = texture->offsets[i] + size;
     }
-    if (left - end < 2 + 768 + 2) {
-        return bsp_reader_fail(
-            reader, "a texture's colours run past the end of its lump");
-    }
-    texture->colour_count = bsp_reader_uint16_at(at + end);
-    memcpy(texture->colours, at + end + 2, 768);
-    memcpy(texture->padding, at + end + 770, 2);
     return 1;
 }
 
 /* Reads the textures lump: the count, the places, then each record. */
-static int bsp_reader_textures(BspReader *reader, BspFile *file)
+static int quake_bsp_reader_textures(QuakeBspReader *reader, QuakeBspFile *file)
 {
 
-    const BspLump *lump = bsp_reader_lump(file, BSP_LUMP_TEXTURES);
+    const QuakeBspLump *lump = quake_bsp_reader_lump(
+        file, QUAKE_BSP_LUMP_TEXTURES);
     const unsigned char *at = reader->bytes + lump->place;
     unsigned long length = (unsigned long)lump->length;
     long count;
@@ -632,25 +605,25 @@ static int bsp_reader_textures(BspReader *reader, BspFile *file)
         return 1;
     }
     if (length < 4) {
-        return bsp_reader_fail(
+        return quake_bsp_reader_fail(
             reader, "the textures lump is shorter than its count");
     }
-    count = bsp_reader_int32_at(at);
+    count = quake_bsp_reader_int32_at(at);
     if (count < 0 || (unsigned long)count > (length - 4) / 4) {
-        return bsp_reader_fail(
+        return quake_bsp_reader_fail(
             reader,
             "the texture count is negative or runs past the end of its lump");
     }
     file->texture_count = count;
-    file->texture_places = (long *)bsp_reader_allocate(
+    file->texture_places = (long *)quake_bsp_reader_allocate(
         reader, count, sizeof *file->texture_places);
-    file->textures = (BspTexture *)bsp_reader_allocate(
+    file->textures = (QuakeBspTexture *)quake_bsp_reader_allocate(
         reader, count, sizeof *file->textures);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < count; i++) {
-        place = bsp_reader_int32_at(at + 4 + 4 * i);
+        place = quake_bsp_reader_int32_at(at + 4 + 4 * i);
         file->texture_places[i] = place;
         if (place == -1) {
             continue;
@@ -658,10 +631,10 @@ static int bsp_reader_textures(BspReader *reader, BspFile *file)
         if (place < 0 || (unsigned long)place > length) {
             reader->offset =
                 (unsigned long)lump->place + 4 + 4 * (unsigned long)i;
-            return bsp_reader_fail(
+            return quake_bsp_reader_fail(
                 reader, "a texture's place is past the end of its lump");
         }
-        if (!bsp_reader_texture(
+        if (!quake_bsp_reader_texture(
             reader,
             at,
             length,
@@ -675,229 +648,251 @@ static int bsp_reader_textures(BspReader *reader, BspFile *file)
 }
 
 /* Reads every lump of records into its array. */
-static int bsp_reader_lumps(BspReader *reader, BspFile *file)
+static int quake_bsp_reader_lumps(QuakeBspReader *reader, QuakeBspFile *file)
 {
 
     const unsigned char *at;
-    const BspLump *lump;
+    const QuakeBspLump *lump;
     long i;
     int k;
 
-    if (!bsp_reader_records(
-        reader, file, BSP_LUMP_PLANES, 20, &file->plane_count, &at)) {
+    if (!quake_bsp_reader_records(
+        reader, file, QUAKE_BSP_LUMP_PLANES, 20, &file->plane_count, &at)) {
         return 0;
     }
-    file->planes = (BspPlane *)bsp_reader_allocate(
+    file->planes = (QuakeBspPlane *)quake_bsp_reader_allocate(
         reader, file->plane_count, sizeof *file->planes);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->plane_count; i++, at += 20) {
-        file->planes[i].normal = bsp_reader_vector_at(at);
-        file->planes[i].distance = bsp_reader_float_at(at + 12);
-        file->planes[i].type = bsp_reader_int32_at(at + 16);
+        file->planes[i].normal = quake_bsp_reader_vector_at(at);
+        file->planes[i].distance = quake_bsp_reader_float_at(at + 12);
+        file->planes[i].type = quake_bsp_reader_int32_at(at + 16);
     }
     if (reader->fault != NULL
-        || !bsp_reader_textures(reader, file)
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_VERTICES, 12, &file->vertex_count, &at)) {
+        || !quake_bsp_reader_textures(reader, file)
+        || !quake_bsp_reader_records(
+            reader,
+            file,
+            QUAKE_BSP_LUMP_VERTICES,
+            12,
+            &file->vertex_count,
+            &at)) {
         return 0;
     }
-    file->vertices = (BspVector *)bsp_reader_allocate(
+    file->vertices = (QuakeBspVector *)quake_bsp_reader_allocate(
         reader, file->vertex_count, sizeof *file->vertices);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->vertex_count; i++, at += 12) {
-        file->vertices[i] = bsp_reader_vector_at(at);
+        file->vertices[i] = quake_bsp_reader_vector_at(at);
     }
-    lump = bsp_reader_lump(file, BSP_LUMP_VISIBILITY);
+    lump = quake_bsp_reader_lump(file, QUAKE_BSP_LUMP_VISIBILITY);
     file->visibility_length = lump->length;
     if (reader->fault != NULL
-        || !bsp_reader_copy(
+        || !quake_bsp_reader_copy(
             reader,
             reader->bytes + lump->place,
             (unsigned long)lump->length,
             &file->visibility)
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_NODES, 24, &file->node_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader, file, QUAKE_BSP_LUMP_NODES, 24, &file->node_count, &at)) {
         return 0;
     }
-    file->nodes = (BspNode *)bsp_reader_allocate(
+    file->nodes = (QuakeBspNode *)quake_bsp_reader_allocate(
         reader, file->node_count, sizeof *file->nodes);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->node_count; i++, at += 24) {
-        file->nodes[i].plane = bsp_reader_int32_at(at);
-        file->nodes[i].children[0] = bsp_reader_int16_at(at + 4);
-        file->nodes[i].children[1] = bsp_reader_int16_at(at + 6);
+        file->nodes[i].plane = quake_bsp_reader_int32_at(at);
+        file->nodes[i].children[0] = quake_bsp_reader_int16_at(at + 4);
+        file->nodes[i].children[1] = quake_bsp_reader_int16_at(at + 6);
         for (k = 0; k < 3; k++) {
-            file->nodes[i].mins[k] = bsp_reader_int16_at(at + 8 + 2 * k);
-            file->nodes[i].maxs[k] = bsp_reader_int16_at(at + 14 + 2 * k);
+            file->nodes[i].mins[k] = quake_bsp_reader_int16_at(at + 8 + 2 * k);
+            file->nodes[i].maxs[k] = quake_bsp_reader_int16_at(at + 14 + 2 * k);
         }
-        file->nodes[i].first_face = bsp_reader_uint16_at(at + 20);
-        file->nodes[i].face_count = bsp_reader_uint16_at(at + 22);
+        file->nodes[i].first_face = quake_bsp_reader_uint16_at(at + 20);
+        file->nodes[i].face_count = quake_bsp_reader_uint16_at(at + 22);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_TEXINFO, 40, &file->texinfo_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader,
+            file,
+            QUAKE_BSP_LUMP_TEXINFO,
+            40,
+            &file->texinfo_count,
+            &at)) {
         return 0;
     }
-    file->texinfos = (BspTexinfo *)bsp_reader_allocate(
+    file->texinfos = (QuakeBspTexinfo *)quake_bsp_reader_allocate(
         reader, file->texinfo_count, sizeof *file->texinfos);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->texinfo_count; i++, at += 40) {
         for (k = 0; k < 4; k++) {
-            file->texinfos[i].s[k] = bsp_reader_float_at(at + 4 * k);
-            file->texinfos[i].t[k] = bsp_reader_float_at(at + 16 + 4 * k);
+            file->texinfos[i].s[k] = quake_bsp_reader_float_at(at + 4 * k);
+            file->texinfos[i].t[k] = quake_bsp_reader_float_at(at + 16 + 4 * k);
         }
-        file->texinfos[i].texture = bsp_reader_int32_at(at + 32);
-        file->texinfos[i].flags = bsp_reader_int32_at(at + 36);
+        file->texinfos[i].texture = quake_bsp_reader_int32_at(at + 32);
+        file->texinfos[i].flags = quake_bsp_reader_int32_at(at + 36);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_FACES, 20, &file->face_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader, file, QUAKE_BSP_LUMP_FACES, 20, &file->face_count, &at)) {
         return 0;
     }
-    file->faces = (BspFace *)bsp_reader_allocate(
+    file->faces = (QuakeBspFace *)quake_bsp_reader_allocate(
         reader, file->face_count, sizeof *file->faces);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->face_count; i++, at += 20) {
-        file->faces[i].plane = bsp_reader_uint16_at(at);
-        file->faces[i].side = bsp_reader_int16_at(at + 2);
-        file->faces[i].first_edge = bsp_reader_int32_at(at + 4);
-        file->faces[i].edge_count = bsp_reader_int16_at(at + 8);
-        file->faces[i].texinfo = bsp_reader_int16_at(at + 10);
+        file->faces[i].plane = quake_bsp_reader_uint16_at(at);
+        file->faces[i].side = quake_bsp_reader_int16_at(at + 2);
+        file->faces[i].first_edge = quake_bsp_reader_int32_at(at + 4);
+        file->faces[i].edge_count = quake_bsp_reader_int16_at(at + 8);
+        file->faces[i].texinfo = quake_bsp_reader_int16_at(at + 10);
         memcpy(file->faces[i].styles, at + 12, 4);
-        file->faces[i].light_place = bsp_reader_int32_at(at + 16);
+        file->faces[i].light_place = quake_bsp_reader_int32_at(at + 16);
     }
-    lump = bsp_reader_lump(file, BSP_LUMP_LIGHTING);
+    lump = quake_bsp_reader_lump(file, QUAKE_BSP_LUMP_LIGHTING);
     file->lighting_length = lump->length;
     if (reader->fault != NULL
-        || !bsp_reader_copy(
+        || !quake_bsp_reader_copy(
             reader,
             reader->bytes + lump->place,
             (unsigned long)lump->length,
             &file->lighting)
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_CLIPNODES, 8, &file->clipnode_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader,
+            file,
+            QUAKE_BSP_LUMP_CLIPNODES,
+            8,
+            &file->clipnode_count,
+            &at)) {
         return 0;
     }
-    file->clipnodes = (BspClipnode *)bsp_reader_allocate(
+    file->clipnodes = (QuakeBspClipnode *)quake_bsp_reader_allocate(
         reader, file->clipnode_count, sizeof *file->clipnodes);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->clipnode_count; i++, at += 8) {
-        file->clipnodes[i].plane = bsp_reader_int32_at(at);
-        file->clipnodes[i].children[0] = bsp_reader_int16_at(at + 4);
-        file->clipnodes[i].children[1] = bsp_reader_int16_at(at + 6);
+        file->clipnodes[i].plane = quake_bsp_reader_int32_at(at);
+        file->clipnodes[i].children[0] = quake_bsp_reader_int16_at(at + 4);
+        file->clipnodes[i].children[1] = quake_bsp_reader_int16_at(at + 6);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_LEAVES, 28, &file->leaf_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader, file, QUAKE_BSP_LUMP_LEAVES, 28, &file->leaf_count, &at)) {
         return 0;
     }
-    file->leaves = (BspLeaf *)bsp_reader_allocate(
+    file->leaves = (QuakeBspLeaf *)quake_bsp_reader_allocate(
         reader, file->leaf_count, sizeof *file->leaves);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->leaf_count; i++, at += 28) {
-        file->leaves[i].contents = bsp_reader_int32_at(at);
-        file->leaves[i].visibility_place = bsp_reader_int32_at(at + 4);
+        file->leaves[i].contents = quake_bsp_reader_int32_at(at);
+        file->leaves[i].visibility_place = quake_bsp_reader_int32_at(at + 4);
         for (k = 0; k < 3; k++) {
-            file->leaves[i].mins[k] = bsp_reader_int16_at(at + 8 + 2 * k);
-            file->leaves[i].maxs[k] = bsp_reader_int16_at(at + 14 + 2 * k);
+            file->leaves[i].mins[k] = quake_bsp_reader_int16_at(at + 8 + 2 * k);
+            file->leaves[i].maxs[k] = quake_bsp_reader_int16_at(
+                at + 14 + 2 * k);
         }
-        file->leaves[i].first_marksurface = bsp_reader_uint16_at(at + 20);
-        file->leaves[i].marksurface_count = bsp_reader_uint16_at(at + 22);
+        file->leaves[i].first_marksurface = quake_bsp_reader_uint16_at(at + 20);
+        file->leaves[i].marksurface_count = quake_bsp_reader_uint16_at(at + 22);
         memcpy(file->leaves[i].ambient, at + 24, 4);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
+        || !quake_bsp_reader_records(
             reader,
             file,
-            BSP_LUMP_MARKSURFACES,
+            QUAKE_BSP_LUMP_MARKSURFACES,
             2,
             &file->marksurface_count,
             &at)) {
         return 0;
     }
-    file->marksurfaces = (unsigned int *)bsp_reader_allocate(
+    file->marksurfaces = (unsigned int *)quake_bsp_reader_allocate(
         reader, file->marksurface_count, sizeof *file->marksurfaces);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->marksurface_count; i++, at += 2) {
-        file->marksurfaces[i] = bsp_reader_uint16_at(at);
+        file->marksurfaces[i] = quake_bsp_reader_uint16_at(at);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_EDGES, 4, &file->edge_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader, file, QUAKE_BSP_LUMP_EDGES, 4, &file->edge_count, &at)) {
         return 0;
     }
-    file->edges = (BspEdge *)bsp_reader_allocate(
+    file->edges = (QuakeBspEdge *)quake_bsp_reader_allocate(
         reader, file->edge_count, sizeof *file->edges);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->edge_count; i++, at += 4) {
-        file->edges[i].vertices[0] = bsp_reader_uint16_at(at);
-        file->edges[i].vertices[1] = bsp_reader_uint16_at(at + 2);
+        file->edges[i].vertices[0] = quake_bsp_reader_uint16_at(at);
+        file->edges[i].vertices[1] = quake_bsp_reader_uint16_at(at + 2);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_SURFEDGES, 4, &file->surfedge_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader,
+            file,
+            QUAKE_BSP_LUMP_SURFEDGES,
+            4,
+            &file->surfedge_count,
+            &at)) {
         return 0;
     }
-    file->surfedges = (long *)bsp_reader_allocate(
+    file->surfedges = (long *)quake_bsp_reader_allocate(
         reader, file->surfedge_count, sizeof *file->surfedges);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->surfedge_count; i++, at += 4) {
-        file->surfedges[i] = bsp_reader_int32_at(at);
+        file->surfedges[i] = quake_bsp_reader_int32_at(at);
     }
     if (reader->fault != NULL
-        || !bsp_reader_records(
-            reader, file, BSP_LUMP_MODELS, 64, &file->model_count, &at)) {
+        || !quake_bsp_reader_records(
+            reader, file, QUAKE_BSP_LUMP_MODELS, 64, &file->model_count, &at)) {
         return 0;
     }
-    file->models = (BspModel *)bsp_reader_allocate(
+    file->models = (QuakeBspModel *)quake_bsp_reader_allocate(
         reader, file->model_count, sizeof *file->models);
     if (reader->fault != NULL) {
         return 0;
     }
     for (i = 0; i < file->model_count; i++, at += 64) {
-        file->models[i].mins = bsp_reader_vector_at(at);
-        file->models[i].maxs = bsp_reader_vector_at(at + 12);
-        file->models[i].origin = bsp_reader_vector_at(at + 24);
+        file->models[i].mins = quake_bsp_reader_vector_at(at);
+        file->models[i].maxs = quake_bsp_reader_vector_at(at + 12);
+        file->models[i].origin = quake_bsp_reader_vector_at(at + 24);
         for (k = 0; k < 4; k++) {
-            file->models[i].headnodes[k] = bsp_reader_int32_at(at + 36 + 4 * k);
+            file->models[i].headnodes[k] = quake_bsp_reader_int32_at(
+                at + 36 + 4 * k);
         }
-        file->models[i].visible_leaves = bsp_reader_int32_at(at + 52);
-        file->models[i].first_face = bsp_reader_int32_at(at + 56);
-        file->models[i].face_count = bsp_reader_int32_at(at + 60);
+        file->models[i].visible_leaves = quake_bsp_reader_int32_at(at + 52);
+        file->models[i].first_face = quake_bsp_reader_int32_at(at + 56);
+        file->models[i].face_count = quake_bsp_reader_int32_at(at + 60);
     }
     return reader->fault == NULL;
 }
 
 /* Returns 1 when `first` and `count` name a run inside `total`
    records. */
-static int bsp_reader_run_fits(long first, long count, long total)
+static int quake_bsp_reader_run_fits(long first, long count, long total)
 {
     return first >= 0 && count >= 0 && first <= total && count <= total - first;
 }
 
 /* Returns 1 when a tree child of 0 or more is below `nodes`, and a
    child c below 0 names a leaf -(c + 1) below `leaves`. */
-static int bsp_reader_child_fits(long child, long nodes, long leaves)
+static int quake_bsp_reader_child_fits(long child, long nodes, long leaves)
 {
     if (child >= 0) {
         return child < nodes;
@@ -906,17 +901,17 @@ static int bsp_reader_child_fits(long child, long nodes, long leaves)
 }
 
 /* Fails at record `index` of lump `number`, `size` bytes a record. */
-static int bsp_reader_fail_record(
-    BspReader *reader,
-    const BspFile *file,
+static int quake_bsp_reader_fail_record(
+    QuakeBspReader *reader,
+    const QuakeBspFile *file,
     int number,
     long index,
     unsigned long size,
     const char *fault)
 {
-    return bsp_reader_fail_at(
+    return quake_bsp_reader_fail_at(
         reader,
-        (unsigned long)bsp_reader_lump(
+        (unsigned long)quake_bsp_reader_lump(
             file, number)->place + (unsigned long)index * size,
         fault);
 }
@@ -924,7 +919,7 @@ static int bsp_reader_fail_record(
 /* Gives the vertex a face's corner starts from: for each surfedge, the
    first vertex of its edge, or the second when the surfedge is
    negative. The surfedge and edge are known to fit. */
-static long bsp_reader_corner(const BspFile *file, long surfedge)
+static long quake_bsp_reader_corner(const QuakeBspFile *file, long surfedge)
 {
 
     long edge = file->surfedges[surfedge];
@@ -935,15 +930,18 @@ static long bsp_reader_corner(const BspFile *file, long surfedge)
     return (long)file->edges[-edge].vertices[1];
 }
 
-/* Works out the size of a face's light-maps, as `bsp_light_map_size`
+/* Works out the size of a face's light-maps, as `quake_bsp_light_map_size`
    says, for a face whose surfedges, edges, vertices and texinfo are
    known to fit. */
-static int bsp_reader_light_map_size(
-    const BspFile *file, const BspFace *face, long *width, long *height)
+static int quake_bsp_reader_light_map_size(
+    const QuakeBspFile *file,
+    const QuakeBspFace *face,
+    long *width,
+    long *height)
 {
 
-    const BspTexinfo *texinfo = &file->texinfos[face->texinfo];
-    const BspVector *vertex;
+    const QuakeBspTexinfo *texinfo = &file->texinfos[face->texinfo];
+    const QuakeBspVector *vertex;
     float lowest[2] = {1e30f, 1e30f};
     float highest[2] = {-1e30f, -1e30f};
     double exact;
@@ -953,7 +951,8 @@ static int bsp_reader_light_map_size(
     int axis;
 
     for (i = 0; i < face->edge_count; i++) {
-        vertex = &file->vertices[bsp_reader_corner(file, face->first_edge + i)];
+        vertex = &file->vertices[quake_bsp_reader_corner(
+            file, face->first_edge + i)];
         for (axis = 0; axis < 2; axis++) {
             const float *v = axis == 0 ? texinfo->s : texinfo->t;
             exact = (double)vertex->x * (double)v[0]
@@ -988,7 +987,8 @@ static int bsp_reader_light_map_size(
 
 /* Checks that a leaf's visibility row decompresses inside the
    visibility lump. */
-static int bsp_reader_row_fits(const BspFile *file, long place, long row_length)
+static int quake_bsp_reader_row_fits(
+    const QuakeBspFile *file, long place, long row_length)
 {
 
     unsigned long at = (unsigned long)place;
@@ -1016,7 +1016,8 @@ static int bsp_reader_row_fits(const BspFile *file, long place, long row_length)
 /* Checks every index and run of records against the lump it points
    into, every face's light-maps against the lighting lump, and every
    leaf's visibility row against the visibility lump. */
-static int bsp_reader_check(BspReader *reader, const BspFile *file)
+static int quake_bsp_reader_check(
+    QuakeBspReader *reader, const QuakeBspFile *file)
 {
 
     long i;
@@ -1028,20 +1029,20 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     double needed;
 
     for (i = 0; i < file->node_count; i++) {
-        const BspNode *node = &file->nodes[i];
+        const QuakeBspNode *node = &file->nodes[i];
         if (node->plane < 0 || node->plane >= file->plane_count
-            || !bsp_reader_child_fits(
+            || !quake_bsp_reader_child_fits(
                 node->children[0], file->node_count, file->leaf_count)
-            || !bsp_reader_child_fits(
+            || !quake_bsp_reader_child_fits(
                 node->children[1], file->node_count, file->leaf_count)
-            || !bsp_reader_run_fits(
+            || !quake_bsp_reader_run_fits(
                 (long)node->first_face,
                 (long)node->face_count,
                 file->face_count)) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_NODES,
+                QUAKE_BSP_LUMP_NODES,
                 i,
                 24,
                 "a node points past the end of a lump");
@@ -1050,10 +1051,10 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     for (i = 0; i < file->texinfo_count; i++) {
         if (file->texinfos[i].texture < 0
             || file->texinfos[i].texture >= file->texture_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_TEXINFO,
+                QUAKE_BSP_LUMP_TEXINFO,
                 i,
                 40,
                 "a texinfo's texture is past the end of the textures");
@@ -1062,10 +1063,10 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     for (i = 0; i < file->surfedge_count; i++) {
         if (file->surfedges[i] <= -file->edge_count
             || file->surfedges[i] >= file->edge_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_SURFEDGES,
+                QUAKE_BSP_LUMP_SURFEDGES,
                 i,
                 4,
                 "a surfedge's edge is past the end of the edges");
@@ -1074,30 +1075,32 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     for (i = 0; i < file->edge_count; i++) {
         if ((long)file->edges[i].vertices[0] >= file->vertex_count
             || (long)file->edges[i].vertices[1] >= file->vertex_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_EDGES,
+                QUAKE_BSP_LUMP_EDGES,
                 i,
                 4,
                 "an edge's vertex is past the end of the vertices");
         }
     }
     for (i = 0; i < file->face_count; i++) {
-        const BspFace *face = &file->faces[i];
+        const QuakeBspFace *face = &file->faces[i];
         if ((long)face->plane >= file->plane_count
-            || !bsp_reader_run_fits(
+            || !quake_bsp_reader_run_fits(
                 face->first_edge, (long)face->edge_count, file->surfedge_count)
             || face->texinfo < 0 || face->texinfo >= file->texinfo_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_FACES,
+                QUAKE_BSP_LUMP_FACES,
                 i,
                 20,
                 "a face points past the end of a lump");
         }
-        if (face->light_place == -1) {
+        /* In a map with no lighting, no face has light-maps, whatever
+           its place and styles say. */
+        if (face->light_place == -1 || file->lighting_length == 0) {
             continue;
         }
         for (styles = 0; styles < 4 && face->styles[styles] != 255; styles++) {
@@ -1105,22 +1108,23 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
         if (face->light_place < 0 || face->light_place > file->lighting_length
             || (styles != 0 && face->edge_count == 0)
             || (styles != 0
-                && !bsp_reader_light_map_size(file, face, &width, &height))) {
-            return bsp_reader_fail_record(
+                && !quake_bsp_reader_light_map_size(
+                    file, face, &width, &height))) {
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_FACES,
+                QUAKE_BSP_LUMP_FACES,
                 i,
                 20,
                 "a face's light-maps run past the end of the lighting");
         }
         if (styles != 0) {
-            needed = (double)width * (double)height * 3.0 * (double)styles;
+            needed = (double)width * (double)height * (double)styles;
             if (needed > (double)(file->lighting_length - face->light_place)) {
-                return bsp_reader_fail_record(
+                return quake_bsp_reader_fail_record(
                     reader,
                     file,
-                    BSP_LUMP_FACES,
+                    QUAKE_BSP_LUMP_FACES,
                     i,
                     20,
                     "a face's light-maps run past the end of the lighting");
@@ -1128,14 +1132,14 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
         }
     }
     for (i = 0; i < file->clipnode_count; i++) {
-        const BspClipnode *clipnode = &file->clipnodes[i];
+        const QuakeBspClipnode *clipnode = &file->clipnodes[i];
         if (clipnode->plane < 0 || clipnode->plane >= file->plane_count
             || clipnode->children[0] >= file->clipnode_count
             || clipnode->children[1] >= file->clipnode_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_CLIPNODES,
+                QUAKE_BSP_LUMP_CLIPNODES,
                 i,
                 8,
                 "a clipnode points past the end of a lump");
@@ -1143,29 +1147,29 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     }
     for (i = 0; i < file->marksurface_count; i++) {
         if ((long)file->marksurfaces[i] >= file->face_count) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_MARKSURFACES,
+                QUAKE_BSP_LUMP_MARKSURFACES,
                 i,
                 2,
                 "a marksurface's face is past the end of the faces");
         }
     }
     for (i = 0; i < file->model_count; i++) {
-        const BspModel *model = &file->models[i];
-        int fits = bsp_reader_child_fits(
+        const QuakeBspModel *model = &file->models[i];
+        int fits = quake_bsp_reader_child_fits(
             model->headnodes[0], file->node_count, file->leaf_count)
-            && bsp_reader_run_fits(
+            && quake_bsp_reader_run_fits(
                 model->first_face, model->face_count, file->face_count);
         for (k = 1; k < 4; k++) {
             fits = fits && model->headnodes[k] <= file->clipnode_count;
         }
         if (!fits) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_MODELS,
+                QUAKE_BSP_LUMP_MODELS,
                 i,
                 64,
                 "a model points past the end of a lump");
@@ -1175,25 +1179,25 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
         && (file->models[0].visible_leaves < 0
             || file->models[0].visible_leaves
                 > (file->leaf_count > 0 ? file->leaf_count - 1 : 0))) {
-        return bsp_reader_fail_record(
+        return quake_bsp_reader_fail_record(
             reader,
             file,
-            BSP_LUMP_MODELS,
+            QUAKE_BSP_LUMP_MODELS,
             0,
             64,
             "the world's visible leaves are more than its leaves");
     }
-    row_length = bsp_visibility_row_length(file);
+    row_length = quake_bsp_visibility_row_length(file);
     for (i = 0; i < file->leaf_count; i++) {
-        const BspLeaf *leaf = &file->leaves[i];
-        if (!bsp_reader_run_fits(
+        const QuakeBspLeaf *leaf = &file->leaves[i];
+        if (!quake_bsp_reader_run_fits(
             (long)leaf->first_marksurface,
             (long)leaf->marksurface_count,
             file->marksurface_count)) {
-            return bsp_reader_fail_record(
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_LEAVES,
+                QUAKE_BSP_LUMP_LEAVES,
                 i,
                 28,
                 "a leaf's marksurfaces run past the end of their lump");
@@ -1204,11 +1208,12 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
             continue;
         }
         if (leaf->visibility_place < 0
-            || !bsp_reader_row_fits(file, leaf->visibility_place, row_length)) {
-            return bsp_reader_fail_record(
+            || !quake_bsp_reader_row_fits(
+                file, leaf->visibility_place, row_length)) {
+            return quake_bsp_reader_fail_record(
                 reader,
                 file,
-                BSP_LUMP_LEAVES,
+                QUAKE_BSP_LUMP_LEAVES,
                 i,
                 28,
                 "a leaf's visibility row runs past the end of its lump");
@@ -1217,45 +1222,34 @@ static int bsp_reader_check(BspReader *reader, const BspFile *file)
     return 1;
 }
 
-/* Reads the header, works out its order, then reads and checks every
-   lump. */
-static int bsp_reader_file(BspReader *reader, BspFile *file)
+/* Reads the header, then reads and checks every lump. */
+static int quake_bsp_reader_file(QuakeBspReader *reader, QuakeBspFile *file)
 {
-    if (!bsp_reader_header(reader, &file->header)) {
+    if (!quake_bsp_reader_header(reader, &file->header)) {
         return 0;
     }
-    if (!bsp_reader_looks_like_entities(reader, &file->header.lumps[0])) {
-        if (bsp_reader_looks_like_entities(reader, &file->header.lumps[1])
-            && file->header.lumps[0].length % 20 == 0) {
-            file->lumps_swapped = 1;
-        } else {
-            reader->offset = 4;
-            return bsp_reader_fail(
-                reader, "neither of the first two lumps holds the entities");
-        }
-    }
-    return bsp_reader_entities(reader, file)
-        && bsp_reader_lumps(reader, file)
-        && bsp_reader_check(reader, file);
+    return quake_bsp_reader_entities(reader, file)
+        && quake_bsp_reader_lumps(reader, file)
+        && quake_bsp_reader_check(reader, file);
 }
 
-BspFile *bsp_read(
-    const unsigned char *bytes, unsigned long length, BspProblem *problem)
+QuakeBspFile *quake_bsp_read(
+    const unsigned char *bytes, unsigned long length, QuakeBspProblem *problem)
 {
 
-    BspReader reader;
-    BspFile *file;
+    QuakeBspReader reader;
+    QuakeBspFile *file;
 
     reader.bytes = bytes;
     reader.length = length;
     reader.offset = 0;
     reader.fault = NULL;
     reader.fault_offset = 0;
-    file = (BspFile *)calloc(1, sizeof *file);
+    file = (QuakeBspFile *)calloc(1, sizeof *file);
     if (file == NULL) {
-        bsp_reader_fail(&reader, "out of memory");
-    } else if (!bsp_reader_file(&reader, file)) {
-        bsp_free(file);
+        quake_bsp_reader_fail(&reader, "out of memory");
+    } else if (!quake_bsp_reader_file(&reader, file)) {
+        quake_bsp_free(file);
         file = NULL;
     }
     if (file == NULL && problem != NULL) {
@@ -1265,17 +1259,18 @@ BspFile *bsp_read(
     return file;
 }
 
-int bsp_light_map_size(
-    const BspFile *file, long face, long *width, long *height)
+int quake_bsp_light_map_size(
+    const QuakeBspFile *file, long face, long *width, long *height)
 {
     if (face < 0 || face >= file->face_count
         || file->faces[face].edge_count == 0) {
         return 0;
     }
-    return bsp_reader_light_map_size(file, &file->faces[face], width, height);
+    return quake_bsp_reader_light_map_size(
+        file, &file->faces[face], width, height);
 }
 
-long bsp_visibility_row_length(const BspFile *file)
+long quake_bsp_visibility_row_length(const QuakeBspFile *file)
 {
     if (file->model_count == 0) {
         return 0;
@@ -1283,10 +1278,11 @@ long bsp_visibility_row_length(const BspFile *file)
     return (file->models[0].visible_leaves + 7) / 8;
 }
 
-int bsp_visibility_row(const BspFile *file, long leaf, unsigned char *row)
+int quake_bsp_visibility_row(
+    const QuakeBspFile *file, long leaf, unsigned char *row)
 {
 
-    long row_length = bsp_visibility_row_length(file);
+    long row_length = quake_bsp_visibility_row_length(file);
     long filled = 0;
     long run;
     unsigned long at;
@@ -1314,7 +1310,7 @@ int bsp_visibility_row(const BspFile *file, long leaf, unsigned char *row)
     return 1;
 }
 
-void bsp_free(BspFile *file)
+void quake_bsp_free(QuakeBspFile *file)
 {
 
     long i;
@@ -1349,4 +1345,4 @@ void bsp_free(BspFile *file)
     free(file);
 }
 
-#endif /* BSP_READER_IMPLEMENTATION */
+#endif /* QUAKE_BSP_READER_IMPLEMENTATION */

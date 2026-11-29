@@ -1,4 +1,4 @@
-# The BSP format
+# The Half-Life BSP format
 
 Half-Life and the games built on it load compiled maps from `.bsp`
 files. This is a byte-level reference to version 30 of the format.
@@ -112,9 +112,13 @@ without brushes (see `docs/map-format.md`):
   the models lump: `*1`.
 - The world is the first entity, `worldspawn`, and uses model 0.
 - Lines end with a line feed, or a carriage return and a line feed.
-- The text ends with a zero byte, which the lump's length counts. A
-  few files have more bytes after it, such as a line end and a second
-  zero; the game reads only up to the first zero (inferred).
+- The text usually starts with `{`. A few files have a tab or other
+  white space before it, which the game skips (inferred).
+- The text usually ends with a zero byte, which the lump's length
+  counts. A few files have more bytes after it, such as a line end, a
+  space or a second zero; a few have no zero at all, and end with a
+  line end and a space. The game reads only up to the first zero, or to
+  the lump's end (inferred).
 
 ## Planes (lump 1)
 
@@ -236,7 +240,8 @@ The light-maps of the faces, three bytes a sample: red, green, blue.
 A face's light-maps start at its `light_place`. It has one light-map
 for each of its styles before the first 255, one after another; a
 face whose first style is 255 has none, even when its `light_place`
-is not −1. Each
+is not −1. When the lighting lump is empty, no face has light-maps,
+whatever its `light_place` and styles say. Each
 light-map is a grid of samples, in rows along t, each row along s.
 
 The size of the grid comes from the texture coordinates of the face's
@@ -401,4 +406,5 @@ Besides the names of "Texture names" in `docs/wad3-format.md`:
 
 Only version 30 is described. Blue Shift's maps swap the first two
 lump entries of the header: entry 0 gives the planes and entry 1 the
-entities. Nothing else in the file marks this.
+entities. Nothing else in the file marks this. A file whose first two
+lumps are both empty reads the same in either order.

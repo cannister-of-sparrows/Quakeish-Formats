@@ -30,8 +30,9 @@
    For more information, please refer to <https://unlicense.org/> */
 
 /* visibility_viewer.c: a viewer that shows, live, which faces of a
-   Half-Life `.bsp` map, version 30, the engine draws from where the
-   camera is. It is a prototype for Windows only, with no tests.
+   Half-Life `.bsp` map, version 30, or a Quake one, version 29, the
+   engine draws from where the camera is. It is a prototype for Windows
+   only, with no tests.
 
    Each frame the viewer finds the leaf the camera is in, decompresses
    that leaf's row of the visibility lump, and marks the faces of every
@@ -42,9 +43,10 @@
    as in the game. A leaf with no visibility row, such as the solid leaf
    outside the map, sees every leaf, as in the game.
 
-   It reads the map with `bsp_reader.h` and the WAD files with
-   `wad3_reader.h`, both in this folder, and draws with Win32 and
-   OpenGL 1.1, which Windows has built in. It is C89. To build it with
+   It reads the map with `half_life_bsp_reader.h` or
+   `quake_bsp_reader.h`, and the WAD files with `wad3_reader.h`, all in
+   this folder, and draws with Win32 and OpenGL 1.1, which Windows has
+   built in. It is C89. To build it with
    MSYS2's UCRT64 GCC, run this in this folder:
 
        gcc -std=c89 -pedantic -O2 -o visibility_viewer.exe
@@ -52,7 +54,7 @@
 
    all on one line. The program runs outside MSYS2. Give it one map, and
    optionally the window's size, the camera, and folders to look for
-   WAD files in:
+   WAD files, or Quake's palette, in:
 
        visibility_viewer.exe MAP_PATH [--size WIDTH HEIGHT]
            [--camera X Y Z I J K] [WAD_FOLDER ...]
@@ -117,6 +119,16 @@
    A face whose texture is found nowhere is drawn as if textures were
    off. The console says how many WAD files and textures were found.
 
+   A Quake map holds its textures' pictures but not their colours,
+   which are in the game's palette, `gfx/palette.lmp`. The viewer looks
+   for it in the map's folder and the six folders above it, then in
+   each `WAD_FOLDER`, and in the `id1` folder of each: loose, or in
+   `pak0.pak` to `pak9.pak`. So for a map outside the game's folders,
+   give Quake's folder as a `WAD_FOLDER`. Without the palette, faces
+   are drawn as if textures were off, and the console says so. Quake's
+   light-maps are grey. The viewer cannot open a map inside a PAK file;
+   take it out first.
+
    Leaf outlines are the leaves' boxes from the file, which are rounded
    outwards, not the leaves' true shapes. Light-maps use style 0 only.
    Textures are not animated, and sky faces are drawn plain blue. Brush
@@ -133,8 +145,10 @@
 
 #include <GL/gl.h>
 
-#define BSP_READER_IMPLEMENTATION
-#include "bsp_reader.h"
+#define HALF_LIFE_BSP_READER_IMPLEMENTATION
+#include "half_life_bsp_reader.h"
+#define QUAKE_BSP_READER_IMPLEMENTATION
+#include "quake_bsp_reader.h"
 #define WAD3_READER_IMPLEMENTATION
 #include "wad3_reader.h"
 
@@ -211,7 +225,13 @@ typedef struct WorldTexture {
 
 /* The map and what the viewer has worked out from it. */
 typedef struct World {
-    BspFile *file;
+    HalfLifeBspFile *file;
+    /* 1 when the map is Quake's, and `file` the viewer's copy of it,
+       freed with `free_quake_copy`. */
+    int quake;
+    /* For a Quake map, 1 when the game's palette was found; without
+       it, no texture has a picture. */
+    int palette_found;
 
     /* One entry for each face of the file, by the file's numbering. */
     WorldFace *faces;
@@ -291,10 +311,10 @@ typedef struct World {
 #define WORLD_MESSAGE_ROOM 1024
 
 /* Reads the map at `path` and builds everything above, looking for WAD
-   files in the `folder_count` folders of `folders` after the places the
-   game would look. Returns 1, or 0 with a sentence in `message`, which
-   has WORLD_MESSAGE_ROOM bytes, saying why. On failure the world holds
-   nothing to free. */
+   files, or a Quake map's palette, in the `folder_count` folders of
+   `folders` after the places the game would look. Returns 1, or 0 with
+   a sentence in `message`, which has WORLD_MESSAGE_ROOM bytes, saying
+   why. On failure the world holds nothing to free. */
 static int world_load(
     World *world,
     const char *path,
@@ -379,7 +399,7 @@ static unsigned char *read_whole_file(const char *path, unsigned long *length) {
 }
 
 /* Gives the vertex number at corner `index` of the surfedges. */
-static unsigned int corner(const BspFile *file, long index) {
+static unsigned int corner(const HalfLifeBspFile *file, long index) {
 
     long surfedge = file->surfedges[index];
 
@@ -394,11 +414,11 @@ static unsigned int corner(const BspFile *file, long index) {
    moved point, so that the light-map's lowest sample is the one the
    game finds. */
 static void texture_units(
-    const BspFile *file, long face, long index, float units[2]) {
+    const HalfLifeBspFile *file, long face, long index, float units[2]) {
 
-    const BspFace *record = &file->faces[face];
-    const BspTexinfo *texinfo = &file->texinfos[record->texinfo];
-    const BspVector *vertex =
+    const HalfLifeBspFace *record = &file->faces[face];
+    const HalfLifeBspTexinfo *texinfo = &file->texinfos[record->texinfo];
+    const HalfLifeBspVector *vertex =
         &file->vertices[corner(file, record->first_edge + index)];
 
     units[0] = vertex->x * texinfo->s[0] + vertex->y * texinfo->s[1] +
@@ -408,7 +428,7 @@ static void texture_units(
 }
 
 /* Says whether the texture of `texinfo` is named like a sky. */
-static int is_sky(const BspFile *file, long texinfo) {
+static int is_sky(const HalfLifeBspFile *file, long texinfo) {
 
     long texture = file->texinfos[texinfo].texture;
     const char *name;
@@ -445,13 +465,13 @@ static int same_texture_name(const char *a, const char *b) {
    in any case. Most leave no face in a compiled map; those that do,
    such as `aaatrigger` on a trigger's brush, are on brush entities
    that the game does not draw. */
-static int is_tool(const BspFile *file, long texinfo) {
+static int is_tool(const HalfLifeBspFile *file, long texinfo) {
 
     static const char *const names[] = {
         "aaatrigger", "bevel", "bevelbrush", "black_hole", "clip",
         "clipbevel", "cliphull1", "cliphull2", "cliphull3", "contentempty",
         "contentwater", "hint", "noclip", "null", "origin", "skip",
-        "solidhint", "splitface"
+        "solidhint", "splitface", "trigger"
     };
     long texture = file->texinfos[texinfo].texture;
     size_t i;
@@ -570,12 +590,12 @@ static void copy_light_map(
 /* Measures each face's light-map and decides which faces are lit. */
 static void measure_light_maps(World *world, LightPlacement *placements) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long face;
 
     for (face = 0; face < file->face_count; face++) {
-        const BspFace *record = &file->faces[face];
-        const BspTexinfo *texinfo = &file->texinfos[record->texinfo];
+        const HalfLifeBspFace *record = &file->faces[face];
+        const HalfLifeBspTexinfo *texinfo = &file->texinfos[record->texinfo];
         long width;
         long height;
         long i;
@@ -585,7 +605,7 @@ static void measure_light_maps(World *world, LightPlacement *placements) {
         }
         if (record->light_place < 0 || record->styles[0] == 255 ||
             (texinfo->flags & 1) != 0 ||
-            !bsp_light_map_size(file, face, &width, &height) ||
+            !half_life_bsp_light_map_size(file, face, &width, &height) ||
             (double)record->light_place + (double)width * (double)height * 3.0 >
                 (double)file->lighting_length) {
             world->faces[face].kind = WORLD_FACE_UNLIT;
@@ -615,7 +635,7 @@ static void measure_light_maps(World *world, LightPlacement *placements) {
    coordinates. Faces that do not fit are drawn unlit. */
 static void build_light_maps(World *world) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     LightPlacement *placements =
         allocate((size_t)file->face_count, sizeof *placements);
     long side;
@@ -666,7 +686,7 @@ static void build_light_maps(World *world) {
 /* Turns every face into points, and picks how each is coloured. */
 static void build_faces(World *world) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long face;
     long model;
     long next = 0;
@@ -682,8 +702,8 @@ static void build_faces(World *world) {
     world->faces = allocate((size_t)file->face_count, sizeof *world->faces);
     world->points = allocate(total, sizeof *world->points);
     for (face = 0; face < file->face_count; face++) {
-        const BspFace *record = &file->faces[face];
-        const BspPlane *plane = &file->planes[record->plane];
+        const HalfLifeBspFace *record = &file->faces[face];
+        const HalfLifeBspPlane *plane = &file->planes[record->plane];
         WorldFace *built = &world->faces[face];
         float up = record->side ? -plane->normal.z : plane->normal.z;
         float across = (float)fabs(plane->normal.x) * 0.1f;
@@ -698,7 +718,7 @@ static void build_faces(World *world) {
         built->tool = is_tool(file, record->texinfo);
         built->opacity = 1.0f;
         for (i = 0; i < record->edge_count; i++) {
-            const BspVector *vertex =
+            const HalfLifeBspVector *vertex =
                 &file->vertices[corner(file, record->first_edge + i)];
             WorldPoint *point = &world->points[next++];
             point->position[0] = vertex->x;
@@ -708,7 +728,7 @@ static void build_faces(World *world) {
     }
     world->point_count = next;
     for (model = 0; model < file->model_count; model++) {
-        const BspModel *record = &file->models[model];
+        const HalfLifeBspModel *record = &file->models[model];
         for (face = record->first_face;
              face < record->first_face + record->face_count &&
              face < file->face_count;
@@ -749,7 +769,7 @@ static long leaves_in_box(
     long *leaves,
     long room) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long stack_room = 2 * file->node_count + 2;
     long *stack = allocate((size_t)stack_room, sizeof *stack);
     long depth = 0;
@@ -761,8 +781,8 @@ static long leaves_in_box(
     stack[depth++] = file->models[0].headnodes[0];
     while (depth > 0 && steps_left-- > 0) {
         long node = stack[--depth];
-        const BspNode *record;
-        const BspPlane *plane;
+        const HalfLifeBspNode *record;
+        const HalfLifeBspPlane *plane;
         float near_distance;
         float far_distance;
         int axis;
@@ -805,7 +825,7 @@ static long leaves_in_box(
 static void model_box(
     const World *world, long model, float low[3], float high[3]) {
 
-    const BspModel *record = &world->file->models[model];
+    const HalfLifeBspModel *record = &world->file->models[model];
     const float *offset = world->model_offsets + model * 3;
 
     low[0] = record->mins.x + offset[0];
@@ -819,7 +839,7 @@ static void model_box(
 /* Finds the leaves of every brush entity's model. */
 static void build_model_leaves(World *world) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long total = 0;
     long model;
     long *scratch = allocate((size_t)file->leaf_count, sizeof *scratch);
@@ -988,7 +1008,7 @@ static void read_entities(World *world, char *wads) {
         "info_player_counterterrorist",
         "info_player_terrorist"
     };
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     int best = 4;
     int entity = -1;
     const char *at = file->entities;
@@ -1308,7 +1328,7 @@ static int open_wads(
    when the map records none. */
 static void place_textures(World *world) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long face;
 
     for (face = 0; face < file->face_count; face++) {
@@ -1343,7 +1363,7 @@ static void place_textures(World *world) {
    together and faces with none first, by counting. */
 static void order_faces(World *world) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long *starts =
         allocate((size_t)file->texture_count + 2, sizeof *starts);
     long face;
@@ -1373,7 +1393,7 @@ static void build_textures(
     char *const *folders,
     int folder_count) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     Wad3File *opened[WAD_LIMIT];
     int opened_count =
         open_wads(world, map_path, wads, folders, folder_count, opened);
@@ -1388,7 +1408,7 @@ static void build_textures(
         world->textures[texture].pixels = NULL;
     }
     for (texture = 0; texture < file->texture_count; texture++) {
-        const BspTexture *record = &file->textures[texture];
+        const HalfLifeBspTexture *record = &file->textures[texture];
         const Wad3Texture *found;
         if (!record->has_record) {
             continue;
@@ -1424,6 +1444,401 @@ static void build_textures(
     order_faces(world);
 }
 
+/* Quake maps
+
+   A Quake map, version 29, is read with `quake_bsp_reader.h` and copied
+   into a `HalfLifeBspFile` that the viewer owns, so that the rest of
+   the viewer reads one kind of map. The records are the same in both.
+   A Quake light-map has one byte a sample, its brightness, which the
+   copy repeats as red, green and blue. A Quake texture holds no
+   colours; its pixels are positions in the game's palette, the 768
+   bytes of `gfx/palette.lmp`, which the copy gives every texture. */
+
+/* The size of a palette: 256 colours of red, green and blue. */
+#define PALETTE_SIZE 768
+
+/* Gives the little-endian 32-bit number at `at`. */
+static unsigned long pak_number(const unsigned char *at) {
+    return (unsigned long)at[0] | (unsigned long)at[1] << 8 |
+           (unsigned long)at[2] << 16 | (unsigned long)at[3] << 24;
+}
+
+/* Looks for `gfx/palette.lmp` in the PAK file at `path`. A PAK file
+   starts with `PACK` and the place and length of its directory, whose
+   entries are 64 bytes: a name of 56 bytes, then the place and length
+   of the file. Returns 1 with the palette in `palette`, or 0. */
+static int palette_from_pak(const char *path, unsigned char *palette) {
+
+    unsigned long length = 0;
+    unsigned char *bytes = read_whole_file(path, &length);
+    unsigned long directory;
+    unsigned long directory_length;
+    unsigned long entry;
+    int found = 0;
+
+    if (bytes == NULL) {
+        return 0;
+    }
+    if (length >= 12 && memcmp(bytes, "PACK", 4) == 0) {
+        directory = pak_number(bytes + 4);
+        directory_length = pak_number(bytes + 8);
+        if (directory <= length && directory_length <= length - directory) {
+            for (entry = 0; entry + 64 <= directory_length && !found;
+                 entry += 64) {
+                const unsigned char *record = bytes + directory + entry;
+                unsigned long place = pak_number(record + 56);
+                if (memcmp(record, "gfx/palette.lmp", 16) == 0 &&
+                    pak_number(record + 60) == PALETTE_SIZE &&
+                    place <= length && length - place >= PALETTE_SIZE) {
+                    memcpy(palette, bytes + place, PALETTE_SIZE);
+                    found = 1;
+                }
+            }
+        }
+    }
+    free(bytes);
+    return found;
+}
+
+/* Looks for the palette in `folder`: loose, as `gfx/palette.lmp`, or
+   in `pak0.pak` to `pak9.pak`. Returns 1 with it in `palette`, or 0. */
+static int palette_in_folder(const char *folder, unsigned char *palette) {
+
+    char path[PATH_ROOM];
+    char name[16];
+    unsigned long length = 0;
+    unsigned char *bytes;
+    int i;
+
+    if (join_path(path, folder, "gfx/palette.lmp") &&
+        (bytes = read_whole_file(path, &length)) != NULL) {
+        if (length == PALETTE_SIZE) {
+            memcpy(palette, bytes, PALETTE_SIZE);
+        }
+        free(bytes);
+        if (length == PALETTE_SIZE) {
+            return 1;
+        }
+    }
+    for (i = 0; i < 10; i++) {
+        sprintf(name, "pak%d.pak", i);
+        if (join_path(path, folder, name) && palette_from_pak(path, palette)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Looks for the palette in `folder` and in its `id1` folder, where
+   Quake keeps its own files. */
+static int palette_in_game(const char *folder, unsigned char *palette) {
+
+    char game[PATH_ROOM];
+
+    return palette_in_folder(folder, palette) ||
+           (join_path(game, folder, "id1") && palette_in_folder(game, palette));
+}
+
+/* Finds Quake's palette for the map at `map_path`: in the map's folder
+   and the six folders above it, then in each of the `folder_count`
+   `folders`, looking in each as `palette_in_game` does. Returns 1 with
+   it in `palette`, or 0. */
+static int find_palette(
+    const char *map_path,
+    char *const *folders,
+    int folder_count,
+    unsigned char *palette) {
+
+    char folder[PATH_ROOM];
+    char above[PATH_ROOM];
+    size_t folder_length = (size_t)(base_name(map_path) - map_path);
+    int level;
+    int i;
+
+    if (folder_length == 0 || folder_length > PATH_ROOM) {
+        strcpy(folder, ".");
+    } else {
+        memcpy(folder, map_path, folder_length - 1);
+        folder[folder_length - 1] = '\0';
+    }
+    for (level = 0; level < 7; level++) {
+        if (palette_in_game(folder, palette)) {
+            return 1;
+        }
+        if (!join_path(above, folder, "..")) {
+            break;
+        }
+        strcpy(folder, above);
+    }
+    for (i = 0; i < folder_count; i++) {
+        if (palette_in_game(folders[i], palette)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Gives a copy of `count` items of `size` bytes from `items`, from
+   `allocate`. */
+static void *copy_items(const void *items, long count, size_t size) {
+
+    void *copy = allocate((size_t)count, size);
+
+    if (count > 0) {
+        memcpy(copy, items, (size_t)count * size);
+    }
+    return copy;
+}
+
+static HalfLifeBspVector copy_vector(QuakeBspVector vector) {
+
+    HalfLifeBspVector copy;
+
+    copy.x = vector.x;
+    copy.y = vector.y;
+    copy.z = vector.z;
+    return copy;
+}
+
+/* Copies the textures of `quake` into `file`, each given the 256
+   colours of `palette`, or, when `palette` is NULL, no picture. */
+static void copy_quake_textures(
+    HalfLifeBspFile *file,
+    const QuakeBspFile *quake,
+    const unsigned char *palette) {
+
+    long i;
+    int k;
+
+    file->texture_count = quake->texture_count;
+    file->texture_places =
+        copy_items(quake->texture_places, quake->texture_count, sizeof(long));
+    file->textures =
+        allocate((size_t)quake->texture_count, sizeof *file->textures);
+    for (i = 0; i < quake->texture_count; i++) {
+        const QuakeBspTexture *from = &quake->textures[i];
+        HalfLifeBspTexture *to = &file->textures[i];
+        to->has_record = from->has_record;
+        memcpy(to->name, from->name, 16);
+        to->width = from->width;
+        to->height = from->height;
+        for (k = 0; k < 4; k++) {
+            unsigned long size =
+                (from->width >> k) * (from->height >> k);
+            to->offsets[k] = from->offsets[k];
+            to->pictures[k] = NULL;
+            if (from->pictures[k] != NULL) {
+                to->pictures[k] = copy_items(from->pictures[k], (long)size, 1);
+            }
+        }
+        to->stored = palette != NULL && from->pictures[0] != NULL;
+        to->colour_count = 256;
+        if (palette != NULL) {
+            memcpy(to->colours, palette, PALETTE_SIZE);
+        }
+    }
+}
+
+/* Gives a copy of the Quake map `quake` as a `HalfLifeBspFile`, to be
+   freed with `free_quake_copy`, with each texture given `palette`, as
+   `copy_quake_textures` does, and each light-map sample repeated three
+   times. */
+static HalfLifeBspFile *copy_quake_map(
+    const QuakeBspFile *quake, const unsigned char *palette) {
+
+    HalfLifeBspFile *file = allocate(1, sizeof *file);
+    long i;
+    int k;
+
+    file->header.version = quake->header.version;
+    for (k = 0; k < QUAKE_BSP_LUMP_COUNT; k++) {
+        file->header.lumps[k].place = quake->header.lumps[k].place;
+        file->header.lumps[k].length = quake->header.lumps[k].length;
+    }
+    file->entity_length = quake->entity_length;
+    file->entities = copy_items(quake->entities, quake->entity_length + 1, 1);
+    file->plane_count = quake->plane_count;
+    file->planes = allocate((size_t)quake->plane_count, sizeof *file->planes);
+    for (i = 0; i < quake->plane_count; i++) {
+        file->planes[i].normal = copy_vector(quake->planes[i].normal);
+        file->planes[i].distance = quake->planes[i].distance;
+        file->planes[i].type = quake->planes[i].type;
+    }
+    copy_quake_textures(file, quake, palette);
+    file->vertex_count = quake->vertex_count;
+    file->vertices =
+        allocate((size_t)quake->vertex_count, sizeof *file->vertices);
+    for (i = 0; i < quake->vertex_count; i++) {
+        file->vertices[i] = copy_vector(quake->vertices[i]);
+    }
+    file->visibility_length = quake->visibility_length;
+    file->visibility =
+        copy_items(quake->visibility, quake->visibility_length, 1);
+    file->node_count = quake->node_count;
+    file->nodes = allocate((size_t)quake->node_count, sizeof *file->nodes);
+    for (i = 0; i < quake->node_count; i++) {
+        const QuakeBspNode *from = &quake->nodes[i];
+        HalfLifeBspNode *to = &file->nodes[i];
+        to->plane = from->plane;
+        for (k = 0; k < 3; k++) {
+            to->mins[k] = from->mins[k];
+            to->maxs[k] = from->maxs[k];
+        }
+        to->children[0] = from->children[0];
+        to->children[1] = from->children[1];
+        to->first_face = from->first_face;
+        to->face_count = from->face_count;
+    }
+    file->texinfo_count = quake->texinfo_count;
+    file->texinfos =
+        allocate((size_t)quake->texinfo_count, sizeof *file->texinfos);
+    for (i = 0; i < quake->texinfo_count; i++) {
+        for (k = 0; k < 4; k++) {
+            file->texinfos[i].s[k] = quake->texinfos[i].s[k];
+            file->texinfos[i].t[k] = quake->texinfos[i].t[k];
+        }
+        file->texinfos[i].texture = quake->texinfos[i].texture;
+        file->texinfos[i].flags = quake->texinfos[i].flags;
+    }
+    file->face_count = quake->face_count;
+    file->faces = allocate((size_t)quake->face_count, sizeof *file->faces);
+    for (i = 0; i < quake->face_count; i++) {
+        const QuakeBspFace *from = &quake->faces[i];
+        HalfLifeBspFace *to = &file->faces[i];
+        to->plane = from->plane;
+        to->side = from->side;
+        to->first_edge = from->first_edge;
+        to->edge_count = from->edge_count;
+        to->texinfo = from->texinfo;
+        memcpy(to->styles, from->styles, 4);
+        to->light_place =
+            from->light_place < 0 ? from->light_place : from->light_place * 3;
+    }
+    file->lighting_length = quake->lighting_length * 3;
+    file->lighting = allocate((size_t)file->lighting_length, 1);
+    for (i = 0; i < file->lighting_length; i++) {
+        file->lighting[i] = quake->lighting[i / 3];
+    }
+    file->clipnode_count = quake->clipnode_count;
+    file->clipnodes =
+        allocate((size_t)quake->clipnode_count, sizeof *file->clipnodes);
+    for (i = 0; i < quake->clipnode_count; i++) {
+        file->clipnodes[i].plane = quake->clipnodes[i].plane;
+        file->clipnodes[i].children[0] = quake->clipnodes[i].children[0];
+        file->clipnodes[i].children[1] = quake->clipnodes[i].children[1];
+    }
+    file->leaf_count = quake->leaf_count;
+    file->leaves = allocate((size_t)quake->leaf_count, sizeof *file->leaves);
+    for (i = 0; i < quake->leaf_count; i++) {
+        const QuakeBspLeaf *from = &quake->leaves[i];
+        HalfLifeBspLeaf *to = &file->leaves[i];
+        to->contents = from->contents;
+        to->visibility_place = from->visibility_place;
+        for (k = 0; k < 3; k++) {
+            to->mins[k] = from->mins[k];
+            to->maxs[k] = from->maxs[k];
+        }
+        to->first_marksurface = from->first_marksurface;
+        to->marksurface_count = from->marksurface_count;
+        memcpy(to->ambient, from->ambient, 4);
+    }
+    file->marksurface_count = quake->marksurface_count;
+    file->marksurfaces = copy_items(
+        quake->marksurfaces, quake->marksurface_count, sizeof(unsigned int));
+    file->edge_count = quake->edge_count;
+    file->edges = allocate((size_t)quake->edge_count, sizeof *file->edges);
+    for (i = 0; i < quake->edge_count; i++) {
+        file->edges[i].vertices[0] = quake->edges[i].vertices[0];
+        file->edges[i].vertices[1] = quake->edges[i].vertices[1];
+    }
+    file->surfedge_count = quake->surfedge_count;
+    file->surfedges =
+        copy_items(quake->surfedges, quake->surfedge_count, sizeof(long));
+    file->model_count = quake->model_count;
+    file->models = allocate((size_t)quake->model_count, sizeof *file->models);
+    for (i = 0; i < quake->model_count; i++) {
+        const QuakeBspModel *from = &quake->models[i];
+        HalfLifeBspModel *to = &file->models[i];
+        to->mins = copy_vector(from->mins);
+        to->maxs = copy_vector(from->maxs);
+        to->origin = copy_vector(from->origin);
+        for (k = 0; k < 4; k++) {
+            to->headnodes[k] = from->headnodes[k];
+        }
+        to->visible_leaves = from->visible_leaves;
+        to->first_face = from->first_face;
+        to->face_count = from->face_count;
+    }
+    return file;
+}
+
+/* Frees a copy made by `copy_quake_map`. */
+static void free_quake_copy(HalfLifeBspFile *file) {
+
+    long i;
+    int k;
+
+    if (file == NULL) {
+        return;
+    }
+    for (i = 0; i < file->texture_count; i++) {
+        for (k = 0; k < 4; k++) {
+            free(file->textures[i].pictures[k]);
+        }
+    }
+    free(file->entities);
+    free(file->planes);
+    free(file->texture_places);
+    free(file->textures);
+    free(file->vertices);
+    free(file->visibility);
+    free(file->nodes);
+    free(file->texinfos);
+    free(file->faces);
+    free(file->lighting);
+    free(file->clipnodes);
+    free(file->leaves);
+    free(file->marksurfaces);
+    free(file->edges);
+    free(file->surfedges);
+    free(file->models);
+    free(file);
+}
+
+/* Reads the Quake map of `length` bytes at `bytes`, from `path`, and
+   gives the viewer's copy of it, or NULL with a sentence in `message`.
+   Sets the world's `quake` and `palette_found`. */
+static HalfLifeBspFile *read_quake_map(
+    World *world,
+    const unsigned char *bytes,
+    unsigned long length,
+    const char *path,
+    char *const *folders,
+    int folder_count,
+    char *message) {
+
+    QuakeBspProblem problem = { 0 };
+    QuakeBspFile *quake = quake_bsp_read(bytes, length, &problem);
+    unsigned char palette[PALETTE_SIZE];
+    HalfLifeBspFile *file;
+
+    if (quake == NULL) {
+        sprintf(
+            message,
+            "%.900s was refused: %.60s, at offset %lu",
+            path,
+            problem.fault,
+            problem.offset);
+        return NULL;
+    }
+    world->quake = 1;
+    world->palette_found =
+        find_palette(path, folders, folder_count, palette);
+    file = copy_quake_map(quake, world->palette_found ? palette : NULL);
+    quake_bsp_free(quake);
+    return file;
+}
+
 static int world_load(
     World *world,
     const char *path,
@@ -1433,8 +1848,8 @@ static int world_load(
 
     unsigned long length = 0;
     unsigned char *bytes = read_whole_file(path, &length);
-    BspProblem problem = { 0 };
-    BspFile *file;
+    HalfLifeBspProblem problem = { 0 };
+    HalfLifeBspFile *file;
     char wads[VALUE_ROOM];
 
     memset(world, 0, sizeof *world);
@@ -1444,21 +1859,46 @@ static int world_load(
         sprintf(message, "cannot read %.900s", path);
         return 0;
     }
-    file = bsp_read(bytes, length, &problem);
-    free(bytes);
-    if (file == NULL) {
+    if (length >= 4 &&
+        (bytes[1] != 0 || bytes[2] != 0 || bytes[3] != 0 ||
+         (bytes[0] != 29 && bytes[0] != 30))) {
         sprintf(
             message,
-            "%.900s was refused: %.60s, at offset %lu",
-            path,
-            problem.fault,
-            problem.offset);
+            "%.900s is neither a Quake map, version 29, nor a Half-Life "
+            "map, version 30",
+            path);
+        free(bytes);
         return 0;
+    }
+    if (length >= 4 && bytes[0] == 29) {
+        file = read_quake_map(
+            world, bytes, length, path, folders, folder_count, message);
+        free(bytes);
+        if (file == NULL) {
+            return 0;
+        }
+    } else {
+        file = half_life_bsp_read(bytes, length, &problem);
+        free(bytes);
+        if (file == NULL) {
+            sprintf(
+                message,
+                "%.900s was refused: %.60s, at offset %lu",
+                path,
+                problem.fault,
+                problem.offset);
+            return 0;
+        }
     }
     if (file->model_count == 0 || file->leaf_count == 0 ||
         file->node_count == 0) {
         sprintf(message, "%.900s has no world to draw", path);
-        bsp_free(file);
+        if (world->quake) {
+            free_quake_copy(file);
+        } else {
+            half_life_bsp_free(file);
+        }
+        memset(world, 0, sizeof *world);
         return 0;
     }
     world->file = file;
@@ -1468,8 +1908,8 @@ static int world_load(
     build_textures(world, path, wads, folders, folder_count);
     build_model_leaves(world);
     world->row = allocate(
-        bsp_visibility_row_length(file) > 0
-            ? (size_t)bsp_visibility_row_length(file) + 1
+        half_life_bsp_visibility_row_length(file) > 0
+            ? (size_t)half_life_bsp_visibility_row_length(file) + 1
             : 1,
         1);
     world->leaf_visible = allocate((size_t)file->leaf_count, 1);
@@ -1494,7 +1934,11 @@ static void world_free(World *world) {
     }
     free(world->textures);
     free(world->face_order);
-    bsp_free(world->file);
+    if (world->quake) {
+        free_quake_copy(world->file);
+    } else {
+        half_life_bsp_free(world->file);
+    }
     free(world->faces);
     free(world->points);
     free(world->light_pixels);
@@ -1514,13 +1958,13 @@ static void world_free(World *world) {
 
 static long world_find_leaf(const World *world, const float point[3]) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long node = file->models[0].headnodes[0];
     long steps = 0;
 
     while (node >= 0 && node < file->node_count && steps <= file->node_count) {
-        const BspNode *record = &file->nodes[node];
-        const BspPlane *plane = &file->planes[record->plane];
+        const HalfLifeBspNode *record = &file->nodes[node];
+        const HalfLifeBspPlane *plane = &file->planes[record->plane];
         float distance = plane->normal.x * point[0] +
                          plane->normal.y * point[1] +
                          plane->normal.z * point[2] - plane->distance;
@@ -1536,8 +1980,8 @@ static long world_find_leaf(const World *world, const float point[3]) {
 /* Marks the faces seen in leaf `leaf` as visible. */
 static void mark_leaf_faces(World *world, long leaf) {
 
-    const BspFile *file = world->file;
-    const BspLeaf *record = &file->leaves[leaf];
+    const HalfLifeBspFile *file = world->file;
+    const HalfLifeBspLeaf *record = &file->leaves[leaf];
     unsigned long i;
 
     for (i = 0; i < record->marksurface_count; i++) {
@@ -1555,14 +1999,15 @@ static void mark_leaf_faces(World *world, long leaf) {
 
 static void world_see_from(World *world, long leaf) {
 
-    const BspFile *file = world->file;
+    const HalfLifeBspFile *file = world->file;
     long visible_leaves = file->models[0].visible_leaves;
     long i;
     long model;
 
     memset(world->leaf_visible, 0, (size_t)file->leaf_count);
     memset(world->face_visible, 0, (size_t)file->face_count);
-    world->everything_visible = !bsp_visibility_row(file, leaf, world->row);
+    world->everything_visible = !half_life_bsp_visibility_row(
+        file, leaf, world->row);
     for (i = 1; i < file->leaf_count && i <= visible_leaves; i++) {
         if (world->everything_visible ||
             (world->row[(i - 1) >> 3] & (1u << ((i - 1) & 7))) != 0) {
@@ -1580,7 +2025,7 @@ static void world_see_from(World *world, long leaf) {
         }
     }
     for (model = 1; model < file->model_count; model++) {
-        const BspModel *record = &file->models[model];
+        const HalfLifeBspModel *record = &file->models[model];
         int seen = 0;
         for (i = 0; i < world->model_leaf_count[model] && !seen; i++) {
             seen =
@@ -1736,10 +2181,9 @@ static int scaled(const Viewer *viewer, int pixels) {
 /* The one viewer, for the window procedure. */
 static Viewer viewer_instance;
 
-/* Shows `message` in a box and on the console. */
+/* Prints `message` to the console. */
 static void complain(const char *message) {
     fprintf(stderr, "visibility_viewer: %s\n", message);
-    MessageBoxA(NULL, message, "Visibility viewer", MB_OK | MB_ICONERROR);
 }
 
 /* Captures or frees the mouse. While the left button is held, the
@@ -2654,7 +3098,7 @@ static void draw_box(const float low[3], const float high[3]) {
 /* Draws the box of leaf `leaf` as lines. */
 static void draw_leaf_box(const World *world, long leaf) {
 
-    const BspLeaf *record;
+    const HalfLifeBspLeaf *record;
     float low[3];
     float high[3];
     int axis;
@@ -2710,8 +3154,8 @@ static void draw_markers(const Viewer *viewer) {
 /* Outlines the faces seen in leaf `leaf`, which bound it. */
 static void draw_leaf_faces(const World *world, long leaf) {
 
-    const BspFile *file = world->file;
-    const BspLeaf *record;
+    const HalfLifeBspFile *file = world->file;
+    const HalfLifeBspLeaf *record;
     unsigned long i;
 
     if (leaf <= 0 || leaf >= file->leaf_count) {
@@ -3241,6 +3685,13 @@ int main(int argument_count, char **arguments) {
         viewer->world.wads_named,
         viewer->world.textures_found,
         viewer->world.texture_count);
+    if (viewer->world.quake) {
+        printf(
+            "Quake map, palette %s\n",
+            viewer->world.palette_found
+                ? "found"
+                : "not found, so no textures");
+    }
     fflush(stdout);
     while (viewer->running) {
         while (PeekMessageA(&event, NULL, 0, 0, PM_REMOVE)) {
